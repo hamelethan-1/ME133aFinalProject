@@ -50,8 +50,8 @@ def generate_launch_description():
         arguments  = ['-d', rvizcfg],
         on_exit    = Shutdown())
 
-    # Configure a node for the pirouette and wave demo.
-    node_pirouette = Node(
+    # Configure a node.
+    node_final = Node(
         name       = 'finalproject',
         package    = 'finalproject',
         executable = 'finalproject',
@@ -65,5 +65,5 @@ def generate_launch_description():
         # Start the robot_state_publisher, RVIZ, and the demo.
         node_robot_state_publisher,
         node_rviz,
-        node_pirouette,
+        node_final,
     ])
