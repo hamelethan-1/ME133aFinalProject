@@ -13,3 +13,9 @@ Getting started:
 
     3. Run with:
         ros2 run finalproject finalproject
+
+
+Make sure that you have g1_description downloaded before rebuilding
+
+
+Run wit: ros2 launch finalproject launch_final.py
