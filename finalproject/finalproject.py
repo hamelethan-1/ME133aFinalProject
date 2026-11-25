@@ -1,6 +1,5 @@
 """
-	Placeholder for final project code.
-    Based on pirouette and wave demo (for now).
+	Simple Unitree G1 squatting code:
 """
 
 import rclpy
@@ -18,6 +17,8 @@ from sensor_msgs.msg            import JointState
 from std_msgs.msg               import Header
 
 from utils.TransformHelpers     import *
+from hw5code.KinematicChain import KinematicChain
+from utils.TrajectoryUtils import *
 
 
 #
@@ -60,6 +61,36 @@ class TrajectoryNode(Node):
         # Define the list of joint names MATCHING THE JOINT NAMES IN THE URDF!
         self.jointnames = g1names
 
+        self.left = KinematicChain(self, 'pelvis', 'left_ankle_roll_link', g1names[:6])
+        self.right = KinematicChain(self, 'pelvis', 'right_ankle_roll_link', g1names[6:12])
+
+        # Don't want to start trajectory near straight leg singularity, so start with slight
+        # bend in knees:
+        self.q0 = np.zeros(29)
+
+        self.q0[:6 ] = [-0.15, 0, 0, 0.35, -0.2, 0]
+        self.q0[6:12] = self.q0[:6]
+
+        self.qc = self.q0.copy()
+
+        self.squat_depth = 0.2 # depth of squat motion
+        self.T = 4.0 # total period of squat down and up
+        self.lam = 10.0 # gain
+
+        # pelvis and right foot initial pose in left foot frame
+
+        (pL, RL, _, _) = self.left.fkin(self.qc[:6])
+        (pR, RR, _, _) = self.right.fkin(self.qc[6:12])
+        self.pP0 = -RL.T @ pL
+        self.RP0 = RL.T
+
+        self.pP1 = self.pP0 + pxyz(0, 0, -self.squat_depth)
+
+        self.pR0 = RL.T @ (pR - pL)
+        self.RR0 = RL.T @ RR
+
+
+
 
         ##############################################################
         # Setup the logistics of the node:
@@ -98,13 +129,78 @@ class TrajectoryNode(Node):
         ##############################################################
         # COMPUTE THE TRAJECTORY AT THIS TIME INSTANCE.
 
-        # Compute position/orientation of the pelvis (w.r.t. world).
-        ppelvis = pxyz(0.0, 0.0, 0.0)
-        Rpelvis = Reye()
+        qclast = self.qc.copy()
 
-        # Compute the joints.
-        qc    = np.zeros(len(self.jointnames))
+        T = self.T / 2
+        t = self.t % self.T
+
+        # stop squatting after 4 squats
+        if (self.t >= 4 * self.T):
+            pd = self.pP0
+            vd = vzero()
+        
+        elif (t < T):
+            # squat down
+            (pd, vd) = goto(t, T, self.pP0, self.pP1)
+        else:
+            # stand up
+            (pd, vd) = goto(t - T, T, self.pP1, self.pP0)
+
+        Rd = self.RP0
+        wd = vzero()
+
+
+        (pL, RL, JvL, JwL) = self.left.fkin(qclast[:6])
+        (pR, RR, JvR, JwR) = self.right.fkin(qclast[6:12])
+
+        # invert to get pelvis relative to left foot
+
+        pc = -RL.T @ pL
+        Rc = RL.T
+
+        # form pelvis Jacobian in left foot frame
+        Jv = RL.T @ (-JvL - crossmat(pL) @ JwL)
+        Jw = -RL.T @ JwL
+        J = np.vstack((Jv, Jw))
+
+        # find left leg joint velocities
+        errL = np.concatenate((ep(pd, pc), eR(Rd, Rc)))
+        xdot_dL = np.concatenate((vd, wd))
+        xdot_rL = xdot_dL + self.lam * errL
+
+        qcdotL = np.linalg.pinv(J) @ xdot_rL
+
+        # right foot pose relative to left foot
+
+        pcR = RL.T @ (pR - pL)
+        RcR = RL.T @ RR
+
+        # right-foot Jacobian due to left leg and right leg
+
+        JL = np.vstack((RL.T @ (-JvL + crossmat(pR - pL) @ JwL), -RL.T @ JwL))
+        JR = np.vstack((RL.T @ JvR, RL.T @ JwR))
+
+        # find right leg joint velocities
+
+        errR = np.concatenate((ep(self.pR0, pcR), eR(self.RR0, RcR)))
+        xdot_dR = np.zeros(6)
+        xdot_rR = xdot_dR + self.lam * errR
+
+        qcdotR = np.linalg.pinv(JR) @ (xdot_rR - JL @ qcdotL)
+
         qcdot = np.zeros(len(self.jointnames))
+        qcdot[:6] = qcdotL
+        qcdot[6:12] = qcdotR
+
+        qc = qclast + self.dt * qcdot
+
+        self.qc = qc.copy()
+
+        (pL, RL, _, _) = self.left.fkin(qc[:6])
+        ppelvis = pxyz(0.0, 0.0, 0.035) - RL.T @ pL
+        Rpelvis = RL.T
+
+
 
 
         ##############################################################
