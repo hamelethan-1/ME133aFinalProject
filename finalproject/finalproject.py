@@ -73,8 +73,8 @@ class TrajectoryNode(Node):
 
         self.qc = self.q0.copy()
 
-        self.squat_depth = 0.2 # depth of squat motion
-        self.T = 4.0 # total period of squat down and up
+        self.squat_depth = 0.4 # depth of squat motion
+        self.T = 1.0 # total period of squat down and up
         self.lam = 10.0 # gain
 
         # pelvis and right foot initial pose in left foot frame
