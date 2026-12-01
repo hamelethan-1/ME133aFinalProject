@@ -25,6 +25,10 @@ from rclpy.node                 import Node
 from rclpy.time                 import Duration
 from tf2_ros                    import TransformBroadcaster
 
+from geometry_msgs.msg  import PoseStamped, TwistStamped
+from geometry_msgs.msg  import TransformStamped
+from sensor_msgs.msg    import JointState
+
 from geometry_msgs.msg          import TransformStamped
 from sensor_msgs.msg            import JointState
 from std_msgs.msg               import Header
@@ -32,6 +36,8 @@ from std_msgs.msg               import Header
 from utils.TransformHelpers     import *
 from hw5code.KinematicChain import KinematicChain
 from utils.TrajectoryUtils import *
+
+
 
 
 #
@@ -116,6 +122,8 @@ class TrajectoryNode(Node):
         # Setup the logistics of the node:
         # Add publishers and a TF broadcaster.
         self.pubjoint = self.create_publisher(JointState, '/joint_states', 10)
+        self.pubpose  = self.create_publisher(PoseStamped, '/pose', 10)
+        self.pubtwist = self.create_publisher(TwistStamped, '/twist', 10)
         self.tfbroad  = TransformBroadcaster(self)
 
         # Wait for a connection to happen.  This isn't necessary, but
@@ -184,12 +192,13 @@ class TrajectoryNode(Node):
         xdot = np.concatenate((vd, wd)) + self.lam * elast
         J = np.vstack((Jv, Jw))
 
+        qcdot = np.zeros(29)
         Jdinv = np.linalg.inv(J.T @ J + self.gamma**2 * np.eye(J.shape[1])) @ J.T
-        qcdot = Jdinv @ xdot
+        qcdot[6:12] = Jdinv @ xdot
 
         # Numerically integrate
         qc = qclast.copy()
-        qc[6:12] = qclast[6:12] + qcdot * self.dt
+        qc = qclast + qcdot * self.dt
 
         # Apply forward kinematics to find equivalent task commands
         (pL, RL, _, _) = self.left.fkin(qc[:6])
@@ -208,7 +217,6 @@ class TrajectoryNode(Node):
         # Store for the next cycle
         self.qc, self.e = qc, e
 
-
         ##############################################################
         # Finish by publishing the data
         header=Header(stamp=self.now.to_msg(), frame_id='world')
@@ -221,6 +229,19 @@ class TrajectoryNode(Node):
             header=header,
             child_frame_id='pelvis',
             transform=Transform_from_Rp(Rpelvis,ppelvis)))
+
+        # Publish the other data in left ankle frame
+        header=Header(stamp=self.now.to_msg(), frame_id='left_ankle_roll_link')
+        self.pubpose.publish(PoseStamped(
+            header=header,
+            pose=Pose_from_Rp(Rd,pd)))
+        self.pubtwist.publish(TwistStamped(
+            header=header,
+            twist=Twist_from_vw(vd,wd)))
+        self.tfbroad.sendTransform(TransformStamped(
+            header=header,
+            child_frame_id='desired',
+            transform=Transform_from_Rp(Rd,pd)))
 
 
 #
