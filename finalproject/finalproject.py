@@ -83,7 +83,7 @@ class TrajectoryNode(Node):
 
         self.T = 4.0 # total period of leg swing
         self.lam = 10.0 # gain (100 Hz)
-        self.gamma = 0.1 # for damped inverse
+        self.gamma = 0.5 # for damped inverse
 
         # initial position / orientation
         (pL, RL, _, _) = self.left.fkin(self.qc[:6])
@@ -96,8 +96,16 @@ class TrajectoryNode(Node):
         self.p0 = RL.T @ (pR - pL)
         self.R0 = RL.T @ RR
 
-        self.pgoal1 = np.array([-0.5, -0.2, 0.1])
-        self.pgoal2 = np.array([0.5, -0.2, 0.1])
+        self.pgoal1 = np.array([-0.4, -0.2, 0.1])
+        self.pgoal2 = np.array([0.0, -0.2, 0.1])
+        self.pgoal3 = np.array([0.4, -0.2, 0.0])
+
+        # specify right foot velocity at the time we hit the ball
+        self.v0 = vzero()
+        self.vgoal = np.array([5.0, 0.0, 0.0])
+
+        # specify foot orientation at the time we hit the ball
+        # self.Rgoal = Roty(-pi / 2)
 
         self.e = np.zeros(6)
 
@@ -142,7 +150,7 @@ class TrajectoryNode(Node):
 
         qclast, elast = self.qc.copy(), self.e.copy()
 
-        T = self.T / 2
+        T = self.T / 3
         t = self.t % self.T
 
         # stop after 1 swing
@@ -150,15 +158,23 @@ class TrajectoryNode(Node):
             self.future.set_result("Trajectory has ended")
             return
         
-        elif (t < T):
+        if (t < T):
             # swing back
             (pd, vd) = goto(t, T, self.p0, self.pgoal1)
-        else:
-            # go back
-            (pd, vd) = goto(t - T, T, self.pgoal1, self.pgoal2)
+            Rd = self.R0
+            wd = vzero()
+        elif(t < 2*T):
+            # swing forward to strike the ball
+            (pd, vd) = spline(t - T, T, self.pgoal1, self.pgoal2, self.v0, self.vgoal)
 
-        Rd = self.R0
-        wd = vzero()
+            # rotate foot -90 degrees about y axis
+            (alpha, alphadot) = goto(t-T, T, 0.0, pi / 2)
+            Rd = Roty(alpha)
+            wd = ny() * alphadot
+        else:
+            (pd, vd) = spline(t - 2*T, T, self.pgoal2, self.pgoal3, self.vgoal, 0.0)
+            Rd = self.R0
+            wd = vzero()
 
         (_, _, Jv, Jw) = self.right.fkin(qclast[6:12])
 
