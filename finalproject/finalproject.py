@@ -83,7 +83,7 @@ class TrajectoryNode(Node):
 
         self.T = 4.0 # period of kick
         self.lam = 10.0 # gain (100 Hz)
-        self.gamma = 0.5 # for damped inverse -- can demo this when it's too small and leg gets all shaky
+        self.gamma = 0.1 # for damped inverse -- can demo this when it's too small and leg gets all shaky
 
         # initial position / orientation
         (pL, RL, _, _) = self.left.fkin(self.qc[:6])
@@ -99,15 +99,15 @@ class TrajectoryNode(Node):
         # starting at rest
         self.v0 = vzero()
         
-        # specify position of foot (relative to world) when we hit the ball
-        self.pgoal = np.array([0.0, -0.2, 0.5])
+        # specify position of right ankle (relative to left foot) when we hit the ball
+        self.pgoal = np.array([0.0, -0.2, 0.2])
 
         # specify right foot velocity at the time we hit the ball
         self.vgoal = np.array([5.0, 0.0, 0.0])
 
         self.a0 = 0.0
-        # specify foot orientation (relative to left leg) at the time we hit the ball
-        self.agoal = pi / 2
+        # specify foot orientation (relative to left foot) at the time we hit the ball
+        self.agoal = pi / 4
 
         self.e = np.zeros(6)
 
