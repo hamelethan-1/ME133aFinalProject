@@ -83,7 +83,7 @@ class TrajectoryNode(Node):
 
         self.T = 4.0 # total period of leg swing
         self.lam = 10.0 # gain (100 Hz)
-        self.gamma = 0.5 # for damped inverse
+        self.gamma = 0.1 # for damped inverse
 
         # initial position / orientation
         (pL, RL, _, _) = self.left.fkin(self.qc[:6])
@@ -97,15 +97,15 @@ class TrajectoryNode(Node):
         self.R0 = RL.T @ RR
 
         self.pgoal1 = np.array([-0.4, -0.2, 0.1])
-        self.pgoal2 = np.array([0.0, -0.2, 0.1])
+        self.pgoal2 = np.array([0.0, -0.2, 0.2])
         self.pgoal3 = np.array([0.4, -0.2, 0.0])
 
-        # specify right foot velocity at the time we hit the ball
         self.v0 = vzero()
+        # specify right foot velocity at the time we hit the ball
         self.vgoal = np.array([5.0, 0.0, 0.0])
 
         # specify foot orientation at the time we hit the ball
-        # self.Rgoal = Roty(-pi / 2)
+        # self.Rgoal = Roty(-pi / 2)    # We just do this in the trajectory code now
 
         self.e = np.zeros(6)
 
@@ -150,29 +150,42 @@ class TrajectoryNode(Node):
 
         qclast, elast = self.qc.copy(), self.e.copy()
 
-        T = self.T / 3
+        T = self.T / 4
         t = self.t % self.T
 
         # stop after 1 swing
         if self.t > 4.0:
             self.future.set_result("Trajectory has ended")
             return
-        
+
+        # 3 phases: kick back, swing to strike, follow through, return to start
+        # Phase 1: Swing back to prep to hit ball
         if (t < T):
             # swing back
             (pd, vd) = goto(t, T, self.p0, self.pgoal1)
             Rd = self.R0
             wd = vzero()
+
+        # Phase 2: Swing forward to hit ball
         elif(t < 2*T):
-            # swing forward to strike the ball
             (pd, vd) = spline(t - T, T, self.pgoal1, self.pgoal2, self.v0, self.vgoal)
 
-            # rotate foot -90 degrees about y axis
+            # rotate foot 90 degrees about y axis
             (alpha, alphadot) = goto(t-T, T, 0.0, pi / 2)
             Rd = Roty(alpha)
             wd = ny() * alphadot
-        else:
+
+        # Phase 3: Follow through
+        elif( t < 3*T):
             (pd, vd) = spline(t - 2*T, T, self.pgoal2, self.pgoal3, self.vgoal, 0.0)
+
+            # rotate foot back to neutral
+            Rd = self.R0
+            wd = vzero()
+
+        # Phase 4: return to starting position
+        else:
+            (pd, vd) = goto(t - 3*T, T, self.pgoal3, self.p0)
             Rd = self.R0
             wd = vzero()
 
