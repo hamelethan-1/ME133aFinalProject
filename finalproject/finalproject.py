@@ -34,7 +34,7 @@ from sensor_msgs.msg            import JointState
 from std_msgs.msg               import Header
 
 from utils.TransformHelpers     import *
-from hw5code.KinematicChain import KinematicChain
+from . import KinematicChain
 from utils.TrajectoryUtils import *
 
 
