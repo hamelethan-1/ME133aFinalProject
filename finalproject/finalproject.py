@@ -32,9 +32,10 @@ from sensor_msgs.msg    import JointState
 from geometry_msgs.msg          import TransformStamped
 from sensor_msgs.msg            import JointState
 from std_msgs.msg               import Header
+from visualization_msgs.msg import Marker, MarkerArray
 
 from utils.TransformHelpers     import *
-from . import KinematicChain
+from .KinematicChain import KinematicChain
 from utils.TrajectoryUtils import *
 
 
@@ -109,13 +110,45 @@ class TrajectoryNode(Node):
         self.pgoal = np.array([0.0, -0.2, 0.2])
 
         # specify right foot velocity at the time we hit the ball
-        self.vgoal = np.array([5.0, 0.0, 0.0])
+        self.vgoal = np.array([7.0, 0.0, 0.0])
 
         self.a0 = 0.0
         # specify foot orientation (relative to left foot) at the time we hit the ball
         self.agoal = pi / 4
 
         self.e = np.zeros(6)
+
+
+        #
+        #
+        #
+        # ball and goal setup:
+
+        # ball stuff
+
+        self.rball = 0.11  # radius of size 5 soccer ball
+        self.rfoot = sqrt(0.12**2 + 0.03**2 + 0.03**2) + 0.005  # radius of the foot sphere for collision mechanics (distance from exact center of foot joint to toe)
+        self.pball = np.array([0.40, -0.20, self.rball])
+        self.vball = vzero()
+        self.g = np.array([0.0, 0.0, -9.81]) # gravity
+        self.collision = False
+        self.landing = False
+
+        # goal stuff
+
+        self.pnet = np.array([2.0, -0.2, 0.0])
+        self.wnet = 1.2 # goal width
+        self.hnet = 0.8 # goal height
+        self.dnet = 0.04 # goal frame thickness
+
+        pfoot = pxyz(0.0, 0.0, 0.035) + self.p0  # foot position wrt world frame
+        if np.linalg.norm(self.pball - pfoot) <= self.rball + self.rfoot:
+            raise ValueError("Move ball position because foot and ball initialize as overlapping")
+
+
+
+
+
 
 
         ##############################################################
@@ -125,6 +158,9 @@ class TrajectoryNode(Node):
         self.pubpose  = self.create_publisher(PoseStamped, '/pose', 10)
         self.pubtwist = self.create_publisher(TwistStamped, '/twist', 10)
         self.tfbroad  = TransformBroadcaster(self)
+
+        # added for soccer 
+        self.pubscene = self.create_publisher(MarkerArray, '/soccer', 10)
 
         # Wait for a connection to happen.  This isn't necessary, but
         # means we don't start until the rest of the system is ready.
@@ -160,12 +196,12 @@ class TrajectoryNode(Node):
         qclast, elast = self.qc.copy(), self.e.copy()
 
         T = self.T / 2
-        t = self.t % self.T
+        t = min (self.t, self.T)
 
-        # stop after 1 period
-        if self.t > self.T:
-            self.future.set_result("Trajectory has ended")
-            return
+        # stop after 1 period (turned off for initial kicking tests)
+        #if self.t > self.T:
+           # self.future.set_result("Trajectory has ended")
+            #return
 
         # 2 phases: Kick, Return
         # Phase 1: Swing back to prep to hit ball
@@ -177,6 +213,12 @@ class TrajectoryNode(Node):
         elif (t < self.T):
             (pd, vd) = spline(t - T, T, self.pgoal, self.p0, self.vgoal, self.v0)
             (alpha, alphadot) = goto(t - T, T, self.agoal, self.a0)
+
+        # after the kick, continue publishing so ball finish full flight
+        else:
+            (pd, vd) = (self.p0, self.v0)
+            (alpha, alphadot) = (self.a0, 0.0)
+
 
         Rd = self.R0 @ Roty(alpha)
         wd = self.R0 @ ny() * alphadot
@@ -196,13 +238,23 @@ class TrajectoryNode(Node):
         Jdinv = np.linalg.inv(J.T @ J + self.gamma**2 * np.eye(J.shape[1])) @ J.T
         qcdot[6:12] = Jdinv @ xdot
 
+        #
+        #
+        # additions for soccer
+
+        if self.t >= self.T:
+            qcdot[:] = 0.0  # hold final robot pose
+
+        #
+        #
+
         # Numerically integrate
         qc = qclast.copy()
         qc = qclast + qcdot * self.dt
 
         # Apply forward kinematics to find equivalent task commands
         (pL, RL, _, _) = self.left.fkin(qc[:6])
-        (pR, RR, _, _) = self.right.fkin(qc[6:12])
+        (pR, RR, JvR, JwR) = self.right.fkin(qc[6:12])
         # convert from pelvis frame to left foot frame
         pc = RL.T @ (pR - pL)
         Rc = RL.T @ RR
@@ -216,6 +268,18 @@ class TrajectoryNode(Node):
 
         # Store for the next cycle
         self.qc, self.e = qc, e
+
+
+        #
+        #
+        # computed foot motion in world
+
+        pfoot = ppelvis + Rpelvis @ pR
+        vfoot = Rpelvis @ JvR @ qcdot[6:12]
+        wfoot = Rpelvis @ JwR @ qcdot[6:12]
+        self.updateball(pfoot, vfoot, wfoot)
+        self.publishscene(pfoot)
+
 
         ##############################################################
         # Finish by publishing the data
@@ -243,6 +307,72 @@ class TrajectoryNode(Node):
             child_frame_id='desired',
             transform=Transform_from_Rp(Rd,pd)))
 
+    # ball path/velocity update function which defines collision mechanics and velocity transfer and subsequent ball trajectory
+    def updateball(self, pfoot, vfoot, wfoot):
+        if self.landing:
+            return
+        
+        dt = self.dt
+
+        if not self.collision:
+            d = self.pball - pfoot
+            distance = np.linalg.norm(d)
+
+            if distance > self.rfoot + self.rball:
+                # no contact yet so return
+                return
+            if distance < 1e-12:
+                return
+            n = d / distance # direction from foot center to ball center
+            # we transfer the velocity of the point of the foot that contacts the ball to the center of the ball
+            self.vball = vfoot + np.cross(wfoot, self.rfoot*n)  # this is essentially v_contact = v_foot + w_foot x r where r = vector from foot center to contact point 
+            self.collision = True
+            dt = 0.0 # start dt
+        
+        pball = self.pball + dt*self.vball + 0.5*dt**2*self.g
+
+        # stop ball trajectory when it hits the ground (no bouncing/rolling yet)
+
+        if pball[2] <= self.rball and self.vball[2] + dt*self.g[2] <= 0.0:
+            h = max(0.0, self.pball[2] - self.rball)
+            g = -self.g[2]
+            dt = (self.vball[2] + sqrt(self.vball[2]**2 + 2.0*g*h))/g
+            pball = self.pball + dt*self.vball + 0.5*dt**2*self.g
+            pball[2] = self.rball
+            self.vball = vzero()
+            self.landing = True
+        else:
+            self.vball = self.vball + dt*self.g
+
+        self.pball = pball
+
+    def publishscene(self, pfoot):
+        markers = MarkerArray()
+        
+        def marker(id, type, p, scale, color):
+            m = Marker()
+            m.header = Header(stamp=self.now.to_msg(), frame_id='world')
+            m.ns = 'soccer'
+            m.id = id
+            m.type = type
+            m.action = Marker.ADD
+            m.pose.position.x = float(p[0])
+            m.pose.position.y = float(p[1])
+            m.pose.position.z = float(p[2])
+            m.pose.orientation.w = 1.0
+            m.scale.x, m.scale.y, m.scale.z = [float(x) for x in scale]
+            m.color.r, m.color.g, m.color.b, m.color.a = color
+            markers.markers.append(m)
+        marker(0, Marker.SPHERE, self.pball, [2*self.rball]*3, [1.0, 1.0, 1.0, 1.0])
+        marker(1, Marker.SPHERE, pfoot, [2*self.rfoot]*3, [0.0, 0.7, 1.0, 0.18])
+        
+        # goal geometry
+        for id, side in [(2, -1.0), (3, 1.0)]:
+            p = self.pnet + np.array([0.0, side*(self.wnet + self.dnet)/2, (self.hnet + self.dnet)/2])
+            marker(id, Marker.CUBE, p, [self.dnet, self.dnet, self.hnet + self.dnet], [1.0, 1.0, 1.0, 1.0])
+        p = self.pnet + np.array([0.0, 0.0, self.hnet + self.dnet/2])
+        marker(4, Marker.CUBE, p, [self.dnet, self.wnet + 2*self.dnet, self.dnet], [1.0, 1.0, 1.0, 1.0])
+        self.pubscene.publish(markers)
 
 #
 #  Main Code
