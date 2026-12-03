@@ -106,7 +106,7 @@ class TrajectoryNode(Node):
             self.qdot_limit[i] = self.chain_p2lf.chain[i - 6].vel
 
         self.qgoals = (self.ql_limit + self.qu_limit) / 2
-        self.lams = 2.0
+        self.lams = 1.0
 
         # Start at 0
         self.q0 = np.zeros(29)
@@ -136,7 +136,7 @@ class TrajectoryNode(Node):
 
         #### SPECIFY TARGETS ####
         # Specify right foot velocity at the time we hit the ball
-        self.vgoal = np.array([3.0, 0.0, 0.0])
+        self.vgoal = np.array([5.0, 0.0, 1.0])
         # Specify right foot orientation (relative to left foot) at the time we hit the ball
         self.agoal = pi / 4
         # Specify position of right foot (relative to left foot) when we hit the ball
