@@ -2,11 +2,8 @@
 	Unitree G1 Leg Swinging
     (fixed to be single kinematic chain)
 
-    GOALS BY MAJOR CHECk-IN:
-        TODO FIGURE OUT IF THIS IS THE CORRECT WAY TO HANDLE THE CHAIN
+    GOALS BY MAJOR CHECK-IN:
         TODO KEEP EXPERIMENTING WITH PATH
-        TODO BALL TRAJECTORY AND GOAL
-        TODO SPECIFY FOOT ORIENTATION AND VELOCITY AT TIME OF STRIKING THE BALL
         TODO ADD COM BALANCING AS SECONDARY TASK
 
     GOALS BY PRESENTATION:
@@ -40,11 +37,10 @@ from utils.TrajectoryUtils import *
 
 
 
-
 #
 #   G1 Joint Names
 #
-g1names = ['left_hip_pitch_joint', 'left_hip_roll_joint', 'left_hip_yaw_joint',
+G1NAMES = ['left_hip_pitch_joint', 'left_hip_roll_joint', 'left_hip_yaw_joint',
            'left_knee_joint',
            'left_ankle_pitch_joint', 'left_ankle_roll_joint',
            'right_hip_pitch_joint', 'right_hip_roll_joint', 'right_hip_yaw_joint',
@@ -79,63 +75,88 @@ class TrajectoryNode(Node):
         # INITIALIZE YOUR TRAJECTORY DATA!
 
         # Define the list of joint names MATCHING THE JOINT NAMES IN THE URDF!
-        self.jointnames = g1names
+        self.jointnames = G1NAMES
 
-        self.left = KinematicChain(self, 'pelvis', 'left_ankle_roll_link', g1names[:6])
-        self.right = KinematicChain(self, 'pelvis', 'right_ankle_roll_link', g1names[6:12])
+        # Determine the indices of the chain's joints in the full list:
+        # Origin -> Left Foot       contains the left leg joints
+        # Origin -> Right Foot      contains the right leg joints
+        def indexlist(start, num): return list(range(start, start+num))
+        self.i_p2lf = indexlist(0, 6)
+        self.i_p2rf = indexlist(6, 6)
+        # Can add in arms later
+
+        # Define a blank (zero) but full size Jacobian
+        self.Jblank = np.zeros((3, 29))
+
+        self.chain_p2lf = KinematicChain(self, 'pelvis', 'left_ankle_roll_link', [self.jointnames[i] for i in self.i_p2lf])
+        self.chain_p2rf = KinematicChain(self, 'pelvis', 'right_ankle_roll_link', [self.jointnames[i] for i in self.i_p2rf])
+
+        # Set the joint limits from the new KinematicChain code
+        # CAN MAYBE USE THESE LATER AS REAL CONSTRAINTS
+        self.ql_limit = np.zeros(29)
+        self.qu_limit = np.zeros(29)
+        self.qdot_limit = np.zeros(29)
+        for i in self.i_p2lf:
+            self.ql_limit[i] = self.chain_p2lf.chain[i].lower
+            self.qu_limit[i] = self.chain_p2lf.chain[i].upper
+            self.qdot_limit[i] = self.chain_p2lf.chain[i].vel
+        for i in self.i_p2rf:
+            self.ql_limit[i] = self.chain_p2rf.chain[i - 6].lower
+            self.qu_limit[i] = self.chain_p2rf.chain[i - 6].upper
+            self.qdot_limit[i] = self.chain_p2lf.chain[i - 6].vel
+
+        self.qgoals = (self.ql_limit + self.qu_limit) / 2
+        self.lams = 2.0
 
         # Start at 0
         self.q0 = np.zeros(29)
         self.qc = self.q0.copy()
 
-        self.T = 4.0 # period of kick
-        self.lam = 10.0 # gain (100 Hz)
-        self.gamma = 0.1 # for damped inverse -- can demo this when it's too small and leg gets all shaky
-
         # initial position / orientation
-        (pL, RL, _, _) = self.left.fkin(self.qc[:6])
-        (pR, RR, _, _) = self.right.fkin(self.qc[6:12])
+        (p_p2lf, R_p2lf, Jvbar_p2lf, Jwbar_p2lf) = self.chain_p2lf.fkin(self.qc[self.i_p2lf])
+        (p_p2rf, R_p2rf, Jvbar_p2rf, Jwbar_p2rf) = self.chain_p2rf.fkin(self.qc[self.i_p2rf])
 
-        # right foot position relative to left foot
-        # RR is right foot orientation in pelvis frame
-        # RL is left foot position in pelvis frame --> RL.T is pelvis position in left foot frame
-        # (pR - pL) is gives vector between right and left foot in pelvis frame
-        self.p0 = RL.T @ (pR - pL)
-        self.R0 = RL.T @ RR
+        # Combine the p2lf and p2rf chains into lf2rf
+        self.p0 = R_p2lf.T @ (p_p2rf - p_p2lf)
+        self.R0 = R_p2lf.T @ R_p2rf
 
-        # starting at rest
-        self.v0 = vzero()
-        
-        # specify position of right ankle (relative to left foot) when we hit the ball
-        self.pgoal = np.array([0.0, -0.2, 0.2])
+        # Fix the position and orientation of the left foot in the world frame
+        self.p_w2lf = pxyz(0.0, 0.0, 0.035)
+        self.R_w2lf = Reye()
 
-        # specify right foot velocity at the time we hit the ball
-        self.vgoal = np.array([7.0, 0.0, 0.0])
-
-        self.a0 = 0.0
-        # specify foot orientation (relative to left foot) at the time we hit the ball
-        self.agoal = pi / 4
-
-        self.e = np.zeros(6)
-
-
-        #
-        #
-        #
-        # ball and goal setup:
-
-        # ball stuff
-
+        # Define pball in world frame
         self.rball = 0.11  # radius of size 5 soccer ball
         self.rfoot = sqrt(0.12**2 + 0.03**2 + 0.03**2) + 0.005  # radius of the foot sphere for collision mechanics (distance from exact center of foot joint to toe)
         self.pball = np.array([0.40, -0.20, self.rball])
+
+        # starting at rest
+        self.v0 = vzero()
+        # starting with right foot aligned with left foot
+        self.a0 = 0.0
+
+        #### SPECIFY TARGETS ####
+        # Specify right foot velocity at the time we hit the ball
+        self.vgoal = np.array([3.0, 0.0, 0.0])
+        # Specify right foot orientation (relative to left foot) at the time we hit the ball
+        self.agoal = pi / 4
+        # Specify position of right foot (relative to left foot) when we hit the ball
+        self.pgoal = self.R_w2lf.T @ (self.pball - self.p_w2lf)
+
+        ### TIME OF KICK, GAIN, GAMMA ###
+        self.T = 4.0 # period of kick
+        self.lam = 10.0 # gain (100 Hz)
+        self.gamma = 0.2 # for damped inverse -- can demo this when it's too small and leg gets all shaky
+
+        self.e = np.zeros(6)
+
+        ## BALL AND GOAL SETUP ###
+        # ball stuff
         self.vball = vzero()
         self.g = np.array([0.0, 0.0, -9.81]) # gravity
         self.collision = False
         self.landing = False
 
         # goal stuff
-
         self.pnet = np.array([2.0, -0.2, 0.0])
         self.wnet = 1.2 # goal width
         self.hnet = 0.8 # goal height
@@ -144,10 +165,6 @@ class TrajectoryNode(Node):
         pfoot = pxyz(0.0, 0.0, 0.035) + self.p0  # foot position wrt world frame
         if np.linalg.norm(self.pball - pfoot) <= self.rball + self.rfoot:
             raise ValueError("Move ball position because foot and ball initialize as overlapping")
-
-
-
-
 
 
 
@@ -219,24 +236,38 @@ class TrajectoryNode(Node):
             (pd, vd) = (self.p0, self.v0)
             (alpha, alphadot) = (self.a0, 0.0)
 
-
         Rd = self.R0 @ Roty(alpha)
         wd = self.R0 @ ny() * alphadot
-        
-        (_, _, Jv, Jw) = self.right.fkin(qclast[6:12])
 
-        # Rotate Jacobians into left foot frame
-        (pL, RL, _, _) = self.left.fkin(qclast[:6])
-        Jv = RL.T @ Jv
-        Jw = RL.T @ Jw
+        # Calculate individual chains
+        (p_p2lf, R_p2lf, Jvbar_p2lf, Jwbar_p2lf) = self.chain_p2lf.fkin(qclast[self.i_p2lf])
+        (p_p2rf, R_p2rf, Jvbar_p2rf, Jwbar_p2rf) = self.chain_p2rf.fkin(qclast[self.i_p2rf])
+
+        # Expand the Jacobians
+        Jv_p2lf = self.Jblank.copy(); Jv_p2lf[:, self.i_p2lf] = Jvbar_p2lf
+        Jw_p2lf = self.Jblank.copy(); Jw_p2lf[:, self.i_p2lf] = Jwbar_p2lf
+        Jv_p2rf = self.Jblank.copy(); Jv_p2rf[:, self.i_p2rf] = Jvbar_p2rf
+        Jw_p2rf = self.Jblank.copy(); Jw_p2rf[:, self.i_p2rf] = Jwbar_p2rf
+
+        # Combine the p2lf and p2rf chains into lf2rf
+        p_lf2rf = R_p2lf.T @ (p_p2rf - p_p2lf)
+        R_lf2rf = R_p2lf.T @ R_p2rf
+        Jv_lf2rf = R_p2lf.T @ (Jv_p2rf - Jv_p2lf + crossmat(p_p2rf - p_p2lf) @ Jw_p2lf)
+        Jw_lf2rf = R_p2lf.T @ (Jw_p2rf - Jw_p2lf)
+
 
         # Compute the reference velocity
         xdot = np.concatenate((vd, wd)) + self.lam * elast
-        J = np.vstack((Jv, Jw))
+        J = np.vstack((Jv_lf2rf, Jw_lf2rf))
 
-        qcdot = np.zeros(29)
+        ### SECONDARY TASK
+        # Specify joint goal position (middle of the limits)
+        qdots = self.lams * (self.qgoals - qclast)
+
+        # Damped inverse
         Jdinv = np.linalg.inv(J.T @ J + self.gamma**2 * np.eye(J.shape[1])) @ J.T
-        qcdot[6:12] = Jdinv @ xdot
+
+        qcdot = Jdinv @ (xdot - J @ qdots) + qdots
 
         #
         #
@@ -253,18 +284,27 @@ class TrajectoryNode(Node):
         qc = qclast + qcdot * self.dt
 
         # Apply forward kinematics to find equivalent task commands
-        (pL, RL, _, _) = self.left.fkin(qc[:6])
-        (pR, RR, JvR, JwR) = self.right.fkin(qc[6:12])
-        # convert from pelvis frame to left foot frame
-        pc = RL.T @ (pR - pL)
-        Rc = RL.T @ RR
+        (p_p2lfc, R_p2lfc, Jvbar_p2lfc, Jwbar_p2lfc) = self.chain_p2lf.fkin(qc[self.i_p2lf])
+        (p_p2rfc, R_p2rfc, Jvbar_p2rfc, Jwbar_p2rfc) = self.chain_p2rf.fkin(qc[self.i_p2rf])
 
-        # compute pelvis position / orientation
-        ppelvis = pxyz(0.0, 0.0, 0.035) - RL.T @ pL
-        Rpelvis = RL.T
+        # Compute command Jacobians for ball code
+        Jv_p2lfc = self.Jblank.copy(); Jv_p2lfc[:, self.i_p2lf] = Jvbar_p2lf
+        Jw_p2lfc = self.Jblank.copy(); Jw_p2lfc[:, self.i_p2lf] = Jwbar_p2lf
+        Jv_p2rfc = self.Jblank.copy(); Jv_p2rfc[:, self.i_p2rf] = Jvbar_p2rf
+        Jw_p2rfc = self.Jblank.copy(); Jw_p2rfc[:, self.i_p2rf] = Jwbar_p2rf
+        Jv_lf2rfc = R_p2lf.T @ (Jv_p2rf - Jv_p2lf + crossmat(p_p2rf - p_p2lf) @ Jw_p2lf)
+        Jw_lf2rfc = R_p2lf.T @ (Jw_p2rf - Jw_p2lf)
+
+        # Convert to left foot frame
+        p_lf2rfc = R_p2lfc.T @ (p_p2rfc - p_p2lfc)
+        R_lf2rfc = R_p2lfc.T @ R_p2rfc
+
+        # Compute pelvis position / orientation in the world frame
+        R_w2p = self.R_w2lf @ R_p2lfc.T
+        p_w2p = self.p_w2lf - R_w2p @ p_p2lfc
 
         # Compute the resulting error
-        e = np.concatenate((ep(pd,pc), eR(Rd, Rc)))
+        e = np.concatenate((ep(pd,p_lf2rfc), eR(Rd, R_lf2rfc)))
 
         # Store for the next cycle
         self.qc, self.e = qc, e
@@ -274,9 +314,9 @@ class TrajectoryNode(Node):
         #
         # computed foot motion in world
 
-        pfoot = ppelvis + Rpelvis @ pR
-        vfoot = Rpelvis @ JvR @ qcdot[6:12]
-        wfoot = Rpelvis @ JwR @ qcdot[6:12]
+        pfoot = p_w2p + R_w2p @ p_p2rfc
+        vfoot = R_w2p @ Jv_lf2rfc @ qcdot
+        wfoot = R_w2p @ Jw_lf2rfc @ qcdot
         self.updateball(pfoot, vfoot, wfoot)
         self.publishscene(pfoot)
 
@@ -292,7 +332,7 @@ class TrajectoryNode(Node):
         self.tfbroad.sendTransform(TransformStamped(
             header=header,
             child_frame_id='pelvis',
-            transform=Transform_from_Rp(Rpelvis,ppelvis)))
+            transform=Transform_from_Rp(R_w2p,p_w2p)))
 
         # Publish the other data in left ankle frame
         header=Header(stamp=self.now.to_msg(), frame_id='left_ankle_roll_link')

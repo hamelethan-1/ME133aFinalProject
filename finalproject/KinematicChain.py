@@ -148,10 +148,20 @@ def parse_HTML(node, html, baseframe, tipframe):
         else:
             Tshift = T_from_URDF_origin(joint.origin)
 
+        # Get the upper and lower joint limits
+        if type is JointType.FIXED:
+            lower = None
+            upper = None
+            vel = None
+        else:
+            lower = joint.limit.lower
+            upper = joint.limit.upper
+            vel = joint.limit.velocity
+
         # Convert the collected information into a single URDF step.
         # Note the axis (nlocal) is meaningless for a fixed joint.
         chain.insert(0, URDFStep(
-            name=joint.name, type=type, Tshift=Tshift, nlocal=nlocal))
+            name=joint.name, type=type, Tshift=Tshift, nlocal=nlocal, lower=lower, upper=upper, vel=vel))
 
     # Return the chain.
     return chain
@@ -191,12 +201,18 @@ class JointType(enum.Enum):
 
 # Define a single step in the URDF (kinematic chain).
 class URDFStep():
-    def __init__(self, name, type, Tshift, nlocal):
+    def __init__(self, name, type, Tshift, nlocal, lower, upper, vel):
         # Store the permanent/fixed/URDF data.
         self.name   = name      # Joint name
         self.type   = type      # Joint type (per above enumeration)
         self.Tshift = Tshift    # Fixed transform w.r.t. previous frame
         self.nlocal = nlocal    # Joint axis in this local frame
+
+        ### ADDED ###
+        # store the limits of the joint
+        self.lower = lower
+        self.upper = upper
+        self.vel = vel
 
         # Match against the joint numbers
         self.dof    = None      # Joint DOF number (or None if FIXED)
