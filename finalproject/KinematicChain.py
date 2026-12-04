@@ -54,6 +54,23 @@ def error(node, string):
     raise Exception(string)
 
 
+### NEW HELPER FUNCTION FOR FINDING COM
+def mass_pcom(link):
+    """
+        FIND MASS OF GIVEN LINK
+    """
+    mass = 0.0
+    pcom = vzero()
+    if link.inertial:
+        mass = link.inertial.mass
+        if not link.inertial.origin:
+            pcom = vzero()
+        else:
+            pcom = np.array(link.inertial.origin.xyz)
+
+    return mass, pcom
+
+
 #
 #   Helper Function: Read URDF's HTML from /robot_description
 #
@@ -118,6 +135,9 @@ def parse_HTML(node, html, baseframe, tipframe):
             error(node, f"Unable find unique joint connecting to '{frame}'")
         joint = joints[0]
 
+        ### FIND CHILD CENTER OF MASS USING HELPER FUNCTION
+        mass, pcom = mass_pcom(robot.link_map[joint.child])   # Robot.link_map maps link names to link objects
+
         # Find the parent frame.
         if (joint.parent == frame):
             error(node, f"Joint '{joint.name}' connects '{frame}' to itself")
@@ -161,10 +181,13 @@ def parse_HTML(node, html, baseframe, tipframe):
         # Convert the collected information into a single URDF step.
         # Note the axis (nlocal) is meaningless for a fixed joint.
         chain.insert(0, URDFStep(
-            name=joint.name, type=type, Tshift=Tshift, nlocal=nlocal, lower=lower, upper=upper, vel=vel))
+            name=joint.name, type=type, Tshift=Tshift, nlocal=nlocal, lower=lower, upper=upper, vel=vel, mass=mass, pcom=pcom))
+
+        # Also store COM for base (so that we account for pelvis mass for g1)
+        basemass, basepcom = mass_pcom(robot.link_map[baseframe])
 
     # Return the chain.
-    return chain
+    return chain, basemass, basepcom
 
 
 ######################################################################
@@ -201,12 +224,16 @@ class JointType(enum.Enum):
 
 # Define a single step in the URDF (kinematic chain).
 class URDFStep():
-    def __init__(self, name, type, Tshift, nlocal, lower, upper, vel):
+    def __init__(self, name, type, Tshift, nlocal, lower, upper, vel, mass, pcom):
         # Store the permanent/fixed/URDF data.
         self.name   = name      # Joint name
         self.type   = type      # Joint type (per above enumeration)
         self.Tshift = Tshift    # Fixed transform w.r.t. previous frame
         self.nlocal = nlocal    # Joint axis in this local frame
+
+        # add child's mass and pcom
+        self.mass = mass
+        self.pcom = pcom
 
         ### ADDED ###
         # store the limits of the joint
@@ -254,7 +281,7 @@ class KinematicChain():
         html = read_HTML(node)
 
         # Parse the HTML to find the kinematic chain steps.
-        self.chain = parse_HTML(node, html, baseframe, tipframe)
+        self.chain, self.basemass, self.basepcom = parse_HTML(node, html, baseframe, tipframe)
         self.steps = len(self.chain)
 
         # Set/count the active DOF numbers, walking up the chain.
@@ -385,3 +412,109 @@ class KinematicChain():
 
         # Return the info
         return (ptip, Rtip, Jv, Jw)
+
+
+    # NEW FUNCTION -- COMPUTE COM BY MIRRORING FKIN
+    def com(self, q):
+        # Check the number of joints
+        if (len(q) != self.dofs):
+            error(self.node, "Given %d joint angles, expected %d" %
+                    (len(q), self.dofs))
+
+        ### INITIALIZE ###
+        # We will build up three lists.  For each DOF (non-fixed, active
+        # step) collect the type, position (pi), axis (ni) w.r.t. the base.
+        type = []
+        p    = []
+        n    = []
+
+        ### Add (relative to fkin) the list of masses, pcoms in base frame, and product of the two
+        m = []
+        pc = []
+        mp = []
+        # Track each joint's child links
+        start = []
+
+        # Initialize the T matrix to walk up the chain, w.r.t. the base frame!
+        T = Teye()
+
+        ### PHASE 1: WALK UP THE CHAIN ###
+        # We walk the chain, one URDF step at a time, adjusting T as we
+        # go.  Each step could be a fixed or active URDF joint.
+        for k, step in enumerate(self.chain):
+
+            """
+                The T varable is the T matrix of a step w.r.t. world.
+                As the loop iterates over steps, adjust the T matrix to
+                incorporate the step (move up the chain).
+
+                Note the step is of type URDFStep (see above) and contains:
+                step.Tshift     Fixed transform w.r.t. the previous frame
+                step.nlocal     Joint axis in the local (post-shift) frame
+                step.dof        Joint number
+                which also tell us
+                q[step.dof]     Joint position (angle or displacement)
+            """
+
+            # Take action based on the joint type: Move the transform T
+            # up the kinematic chain (remaining w.r.t. the base frame).
+            if step.type is JointType.REVOLUTE:
+                # Revolute is a shift followed by a rotation:
+                T = T @ step.Tshift @ (T_from_Rp(Rotn(step.nlocal, q[step.dof]), pzero()))
+
+            elif step.type is JointType.LINEAR:
+                # Linear is a shift followed by a translation:
+                T = T @ step.Tshift @ T_from_Rp(Reye(), step.nlocal * q[step.dof])
+
+            else:
+                # Fixed is only a shift.
+                T = T @ step.Tshift
+
+
+            # For active joints (our DOFs), store the type, positon (pi),
+            # and axis (ni) info, w.r.t. the base frame.
+            if step.type != JointType.FIXED:
+                type.append(step.type)
+                p.append(p_from_T(T))
+                n.append(R_from_T(T) @ step.nlocal)
+
+                # keep track of this joint's child links
+                start.append(len(m))
+
+            # STORE MASS AND PCOM
+            m.append(step.mass)
+            # Get pcom into the base frame
+            pc.append(R_from_T(T) @ step.pcom + p_from_T(T))
+            mp.append(step.mass * pc[-1])
+
+        ### PHASE 2: USE ABOVE INFOMATION TO BUILD THE JACOBIAN ###
+        # Collect the Jacobian for each active joint.
+        Jv = np.zeros((3,self.dofs))
+        for i in range(self.dofs):
+
+            """
+                Calculate the Jacobian. Now, mass weighted Jacobian (with tips fixes at link COMs)
+
+                This loops over the dofs, effectively ignoring the fixed
+                URDF joints.  They do not enter into the Jacobian.
+
+                After having walked up the chain above, we now have:
+                type[i]   Joint type
+                p[i]      Joint position w.r.t. world
+                n[i]      Joint axis w.r.t. world
+            """
+
+            # also loop over each of the links attached to the joint
+            for j in range(start[i], len(m)):
+                # Fill in the appropriate Jacobian column based on the
+                # type.  The Jacobian (like the data) is w.r.t. the base.
+                if type[i] is JointType.REVOLUTE:
+                    # Revolute is a rotation:
+                    Jv[:,i] += m[j] * cross(n[i], (pc[j] - p[i]))
+                elif type[i] is JointType.LINEAR:
+                    # Linear is a translation:
+                    Jv[:,i] += m[j] * n[i]
+
+
+        # Return the info
+        return (sum(m), sum(mp), Jv)
