@@ -84,8 +84,8 @@ class TrajectoryNode(Node):
         self.i_p2lf = indexlist(0, 6)
         self.i_p2rf = indexlist(6, 6)
         self.i_p2t = indexlist(12, 3)
-        self.i_t2lh = indexlist(15, 7)
-        self.i_t2rh = indexlist(22, 7)
+        self.i_p2lh = indexlist(12, 10)
+        self.i_p2rh = indexlist(12, 3) + indexlist(22, 7)
 
         # Define a blank (zero) but full size Jacobian
         self.Jblank = np.zeros((3, 29))
@@ -93,8 +93,8 @@ class TrajectoryNode(Node):
         self.chain_p2lf = KinematicChain(self, 'pelvis', 'left_ankle_roll_link', [self.jointnames[i] for i in self.i_p2lf])
         self.chain_p2rf = KinematicChain(self, 'pelvis', 'right_ankle_roll_link', [self.jointnames[i] for i in self.i_p2rf])
         self.chain_p2t = KinematicChain(self, 'pelvis', 'torso_link', [self.jointnames[i] for i in self.i_p2t])
-        self.chain_t2lh = KinematicChain(self, 'torso_link', 'left_rubber_hand', [self.jointnames[i] for i in self.i_t2lh])
-        self.chain_t2rh = KinematicChain(self, 'torso_link', 'right_rubber_hand', [self.jointnames[i] for i in self.i_t2rh])
+        self.chain_p2lh = KinematicChain(self, 'pelvis', 'left_rubber_hand', [self.jointnames[i] for i in self.i_p2lh])
+        self.chain_p2rh = KinematicChain(self, 'pelvis', 'right_rubber_hand', [self.jointnames[i] for i in self.i_p2rh])
 
         # Set the joint limits from the new KinematicChain code
         # CAN MAYBE USE THESE LATER AS REAL CONSTRAINTS
@@ -135,34 +135,6 @@ class TrajectoryNode(Node):
         self.p_w2lf = pxyz(0.0, 0.0, 0.035)
         self.R_w2lf = Reye()
 
-        # Define pball in world frame
-        self.rball = 0.11  # radius of size 5 soccer ball
-        self.rfoot = sqrt(0.12**2 + 0.03**2 + 0.03**2) + 0.005  # radius of the foot sphere for collision mechanics (distance from exact center of foot joint to toe)
-        self.pball = np.array([0.40, -0.20, self.rball])
-
-        # starting at rest
-        self.v0 = vzero()
-        # starting with right foot aligned with left foot
-        self.a0 = 0.0
-
-        #### SPECIFY TARGETS ####
-        # Specify right foot velocity at the time we hit the ball
-        self.vgoal = np.array([5.0, 0.0, 2.0])
-        # Specify right foot orientation (relative to left foot) at the time we hit the ball
-        self.agoal = pi / 4
-        # Specify position of right foot (relative to left foot) when we hit the ball
-        self.pgoal = self.R_w2lf.T @ (self.pball - self.p_w2lf)
-
-        ### TIME OF KICK, GAIN, GAMMA ###
-        self.T = 3.0 # period of kick
-        self.lam = 10.0 # gain (100 Hz)
-        self.gamma = 0.2 # for damped inverse -- can demo this when it's too small and leg gets all shaky
-
-        self.e = np.zeros(6)
-
-        self.qtarget = None
-        self.qdottarget = None
-
         ## BALL AND GOAL SETUP ###
         # ball stuff
         self.vball = vzero()
@@ -175,6 +147,36 @@ class TrajectoryNode(Node):
         self.wnet = 1.2 # goal width
         self.hnet = 0.8 # goal height
         self.dnet = 0.04 # goal frame thickness
+
+        # Define pball in world frame
+        self.rball = 0.11  # radius of size 5 soccer ball
+        self.rfoot = sqrt(0.12**2 + 0.03**2 + 0.03**2) + 0.005  # radius of the foot sphere for collision mechanics (distance from exact center of foot joint to toe)
+        self.pball = np.array([0.40, -0.20, self.rball])
+
+        # starting at rest
+        self.v0 = vzero()
+        # starting with right foot aligned with left foot
+        self.a0 = 0.0
+
+        #### SPECIFY TARGETS ####
+        # Specify right foot velocity at the time we hit the ball
+        self.goalvect = ((self.pnet + [0, 0, self.hnet / 2]) - self.pball) / np.linalg.norm(self.pnet - self.pball)
+        self.shotstrength = 5
+        self.vgoal = self.shotstrength * self.goalvect
+        # Specify right foot orientation (relative to left foot) at the time we hit the ball
+        self.agoal = pi / 4
+        # Specify position of right foot (relative to left foot) when we hit the ball
+        self.pgoal = self.R_w2lf.T @ (self.pball - self.p_w2lf) - (self.rball + self.rfoot) * self.goalvect
+
+        ### TIME OF KICK, GAIN, GAMMA ###
+        self.T = 3.0 # period of kick
+        self.lam = 10.0 # gain (100 Hz)
+        self.gamma = 0.2 # for damped inverse -- can demo this when it's too small and leg gets all shaky
+
+        self.e = np.zeros(6)
+
+        self.qtarget = None
+        self.qdottarget = None
 
         pfoot = pxyz(0.0, 0.0, 0.035) + self.p0  # foot position wrt world frame
         if np.linalg.norm(self.pball - pfoot) <= self.rball + self.rfoot:
@@ -220,21 +222,23 @@ class TrajectoryNode(Node):
         mll, mpll, Jll = self.chain_p2lf.com(q[self.i_p2lf])
         # right leg
         mrl, mprl, Jrl = self.chain_p2rf.com(q[self.i_p2rf])
-        # midsection
-        mm, mm, Jm = self.chain_p2t.com(q[self.i_p2t])
+        # midsection (to subtract)
+        mm, mpm, Jm = self.chain_p2t.com(q[self.i_p2t])
         #left arm
-        mla, mpla, Jla = self.chain_t2lh.com(q[self.i_t2lh])
+        mla, mpla, Jla = self.chain_p2lh.com(q[self.i_p2lh])
         # right arm (exclude torso)
-        mra, mpra, Jra = self.chain_t2rh.com(q[self.i_t2rh])
+        mra, mpra, Jra = self.chain_p2rh.com(q[self.i_p2rh])
 
-        msum = mp + mll + mrl + mla + mra
-        mpsum = mpp + mpll + mprl + mpla + mpra
+        msum = mp + mll + mrl + mla + mra - mm
+        mpsum = mpp + mpll + mprl + mpla + mpra - mpm
 
         J = np.zeros((3, 29))
         J[:, self.i_p2lf] = Jll
         J[:, self.i_p2rf] = Jrl
-        J[:, self.i_t2lh] = Jla
-        J[:, self.i_t2rh] += Jra
+        J[:, self.i_p2t] = Jm
+        J[:, self.i_p2lh] = Jla
+        J[:, self.i_p2rh] += Jra
+        J[:, self.i_p2t] -= Jm
 
 
         return mpsum / msum, J / msum
@@ -259,7 +263,6 @@ class TrajectoryNode(Node):
 
         qclast, elast = self.qc.copy(), self.e.copy()
         pcom, Jcom = self.find_com(qclast) # PELVIS FRAME
-        print(pcom)
 
         T = self.T / 3
         t = min (self.t, self.T)
@@ -295,6 +298,10 @@ class TrajectoryNode(Node):
             ### SECONDARY TASK
             # Specify joint goal position (middle of the limits)
             # qdots = self.lams * (self.qgoals - qclast)
+
+            # PRINT COM OVER LEFT FOOT
+            p_lf2com = R_p2lf.T @ (pcom - p_p2lf)
+            print(p_lf2com[:2])
     
             # Damped inverse
             Jdinv = np.linalg.inv(J.T @ J + self.gamma**2 * np.eye(J.shape[1])) @ J.T
@@ -343,7 +350,7 @@ class TrajectoryNode(Node):
         #
         # additions for soccer
 
-        if self.t >= self.T:
+        else:
             qc = self.q0 # not sure if this right
             qcdot = np.zeros(29) # hold final robot pose
 
