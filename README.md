@@ -1,5 +1,14 @@
 repo for me/cs/ee 133a final project
 
+TODOS: LAST WEEK!
+1. vgoal from pball / pgoal
+2. be able to 0 joints
+3. specify joint limits
+ - keep joint positions / velocities within limits
+ - dkin, back to ikin
+4. COM secondary task (over left foot)
+
+
 Getting started:
 
     1. Clone at /home/ubuntu/robotws/src/packages
