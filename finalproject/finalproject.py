@@ -101,9 +101,6 @@ class TrajectoryNode(Node):
         self.q0 = np.zeros(29)
         self.qc = self.q0.copy()
 
-        # position of com
-        self.pcom, _ = self.find_com(self.q0)
-
         # initial position / orientation
         (p_p2lf, R_p2lf, Jvbar_p2lf, Jwbar_p2lf) = self.chain_p2lf.fkin(self.qc[self.i_p2lf])
         (p_p2rf, R_p2rf, Jvbar_p2rf, Jwbar_p2rf) = self.chain_p2rf.fkin(self.qc[self.i_p2rf])
@@ -132,7 +129,7 @@ class TrajectoryNode(Node):
         # Define pball in world frame
         self.rball = 0.11  # radius of size 5 soccer ball
         self.rfoot = sqrt(0.12**2 + 0.03**2 + 0.03**2) + 0.005  # radius of the foot sphere for collision mechanics (distance from exact center of foot joint to toe)
-        self.pball = np.array([0.40, -0.20, self.rball])
+        self.pball = np.array([0.6, -0.2, self.rball])
 
         # starting at rest
         self.v0 = vzero()
@@ -163,6 +160,16 @@ class TrajectoryNode(Node):
         if np.linalg.norm(self.pball - pfoot) <= self.rball + self.rfoot:
             raise ValueError("Move ball position because foot and ball initialize as overlapping")
 
+
+        #### COM BALANCING SECONDARY TASK
+        self.lams = 30.0     # want to converge quickly to balancing
+        self.p_lf2com_goal = np.array([0.0, 0.0])    # keep COM directly over the left foot (don't care about z)
+        # find_com returns the position of the COM in the pelvis frame
+        p_p2com, J_p2com = self.find_com(self.q0)
+        # rotate into left foot frame (same way as before)
+        p_lf2com = R_p2lf.T @ (p_p2com - p_p2lf)
+        # define a separate gamma for the secondary task damped inverse (just in case)
+        self.gammas = 0.2
 
 
         ##############################################################
@@ -236,7 +243,6 @@ class TrajectoryNode(Node):
         J = np.zeros((3, 29))
         J[:, self.i_p2lf] = Jll
         J[:, self.i_p2rf] = Jrl
-        J[:, self.i_p2t] = Jm
         J[:, self.i_p2lh] = Jla
         J[:, self.i_p2rh] += Jra
         J[:, self.i_p2t] -= Jm
@@ -245,12 +251,11 @@ class TrajectoryNode(Node):
         return mpsum / msum, J / msum
  
     # DON'T ALLOW JOINT VALUES TO EXCEED POSITION OR VELOCITY LIMITS (as specified in the urdf)
-    def clip_joints(self, q=None, qdot=None, dont_use=None):
+    def clip_joints(self, q=None, qdot=None):
         if q is not None:
             qclipped = np.clip(q, self.ql_limit, self.qu_limit)
             return qclipped
         if qdot is not None:
-            self.qdot_limit[dont_use] = 0
             qdotclipped = np.clip(qdot, -1 * self.qdot_limit, self.qdot_limit)
             return qdotclipped
         return None
@@ -273,7 +278,6 @@ class TrajectoryNode(Node):
         # COMPUTE THE TRAJECTORY AT THIS TIME INSTANCE.
 
         qclast, elast = self.qc.copy(), self.e.copy()
-        pcom, Jcom = self.find_com(qclast) # PELVIS FRAME
 
         T = self.T / 3
         t = min (self.t, self.T)
@@ -290,7 +294,6 @@ class TrajectoryNode(Node):
         if (t < T):
             (pd, vd) = spline(t, T, self.p0, self.pgoal, self.v0, 0.0)
             (alpha, alphadot) = goto(t, T, self.a0, self.agoal)
-
             Rd = self.R0 @ Roty(alpha)
             wd = self.R0 @ ny() * alphadot
         # Compute the kick trajectory (and return) in joint space
@@ -314,18 +317,41 @@ class TrajectoryNode(Node):
         # Compute the reference velocity
         xdot = np.concatenate((vd, wd)) + self.lam * elast
         J = np.vstack((Jv_lf2rf, Jw_lf2rf))
+        J[:, dont_use] = 0
 
         # Damped inverse
         Jdinv = np.linalg.inv(J.T @ J + self.gamma**2 * np.eye(J.shape[1])) @ J.T
 
-        # qcdot = Jdinv @ (xdot - J @ qdots) + qdots
-        qcdot = Jdinv @ xdot
+        # secondary balancing task
+        p_p2com, J_p2com = self.find_com(qclast)
+        # rotate into left foot frame
+        # copy the logic from the fkin_lf2rf helper (just with pcom as our tip)
+        (p_p2lf, R_p2lf, Jvbar_p2lf, Jwbar_p2lf) = self.chain_p2lf.fkin(qclast[self.i_p2lf])
+        Jv_p2lf = self.Jblank.copy(); Jv_p2lf[:, self.i_p2lf] = Jvbar_p2lf
+        Jw_p2lf = self.Jblank.copy(); Jw_p2lf[:, self.i_p2lf] = Jwbar_p2lf
+        p_lf2com = R_p2lf.T @ (p_p2com - p_p2lf)
+
+        J_lf2com = R_p2lf.T @ (J_p2com - Jv_p2lf + crossmat(p_p2com - p_p2lf) @ Jw_p2lf)
+        # Only care about x, y position
+        p_lf2com = p_lf2com[:2]
+        J_lf2com = J_lf2com[:2]
+
+        # compute damped inverse for com secondary task
+        Jdinvs = np.linalg.inv(J_lf2com.T @ J_lf2com + self.gammas**2 * np.eye(J_lf2com.shape[1])) @ J_lf2com.T
+
+        print(p_lf2com)
+
+        es = self.p_lf2com_goal - p_lf2com
+        qdots = self.lams * Jdinvs @ es
+        # store new secondary error for next iteration
+
+        qcdot = Jdinv @ (xdot - J @ qdots) + qdots
+        # qcdot = Jdinv @ xdot
 
         # Clip at the max joint velocities
-        qcdot = self.clip_joints(qdot=qcdot, dont_use=dont_use)
+        qcdot = self.clip_joints(qdot=qcdot)
         
         # Numerically integrate
-        qc = qclast.copy()
         qc = qclast + qcdot * self.dt
 
         # Clip at the max joint positions
@@ -342,7 +368,9 @@ class TrajectoryNode(Node):
         # the last command joint configuration becomes our target
         if t < T:
             self.qtarget = qc
-            Jdinvtarget = np.linalg.inv(Jvc_lf2rf.T @ Jvc_lf2rf + self.gamma**2 * np.eye(Jvc_lf2rf.shape[1])) @ Jvc_lf2rf.T                
+            Jv_target = Jvc_lf2rf.copy()
+            Jv_target[:, dont_use] = 0
+            Jdinvtarget = np.linalg.inv(Jv_target.T @ Jv_target + self.gamma**2 * np.eye(Jv_target.shape[1])) @ Jv_target.T                
             self.qdottarget = Jdinvtarget @ self.vgoal
 
 
