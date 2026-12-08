@@ -121,15 +121,15 @@ class TrajectoryNode(Node):
         self.landing = False
 
         # goal stuff
-        self.pnet = np.array([5.0, -0.2, 0.0])
-        self.wnet = 3.5 # goal width
-        self.hnet = 1.2 # goal height
+        self.pnet = np.array([3.0, -0.2, 0.0])
+        self.wnet = 1.5 # goal width
+        self.hnet = 0.75 # goal height
         self.dnet = 0.04 # goal frame thickness
 
         # Define pball in world frame
         self.rball = 0.11  # radius of size 5 soccer ball
         self.rfoot = sqrt(0.12**2 + 0.03**2 + 0.03**2) + 0.005  # radius of the foot sphere for collision mechanics (distance from exact center of foot joint to toe)
-        self.pball = np.array([0.25, -0.2, self.rball])
+        self.pball = np.array([0.25, -0.3, self.rball])
 
         # starting at rest
         self.v0 = vzero()
@@ -137,10 +137,13 @@ class TrajectoryNode(Node):
         self.a0 = 0.0
 
         #### SPECIFY TARGETS ####
-        # Specify right foot velocity at the time we hit the ball
-        self.goalvect = ((self.pnet + [0, 0, self.hnet / 2]) - self.pball) / np.linalg.norm(self.pnet - self.pball)
-        self.shotstrength = 10
-        self.vgoal = self.shotstrength * self.goalvect
+        # Define desired point of ball crossing the goal line
+        self.goal_center_offset = 0.0  # sideways offset from goal centerline
+        self.goal_height = 0.6 # vertical height 
+        # Define goal foot velocity
+        self.vgoal = self.get_vgoal(self.goal_center_offset, self.goal_height)
+        self.goalvect = self.vgoal / np.linalg.norm(self.vgoal)
+
         # Specify right foot orientation (relative to left foot) at the time we hit the ball
         self.agoal = pi / 4
         # Specify position of right foot (relative to left foot) when we hit the ball
@@ -197,6 +200,30 @@ class TrajectoryNode(Node):
         self.timer = self.create_timer(self.dt, self.update)
         self.get_logger().info("Running with dt of %f seconds (%fHz)" %
                                (self.dt, 1/self.dt))
+
+    
+    # helper function to compute required kick velocity for different targets in goal
+    def get_vgoal(self, goal_c_o, goal_h):
+        # set bounds to keep ball under crossbar and within posts (can remove this if we want)
+        if abs(goal_c_o) > self.wnet / 2 - self.rball:
+            raise ValueError("Ball must go in-between the posts")
+        if not self.rball <= goal_h <= self.hnet - self.rball:
+            raise ValueError("Ball must go below the crossbar")
+
+        g = -self.g[2]
+        ptarget = self.pnet + np.array([0.0, goal_c_o, goal_h])
+        d = ptarget - self.pball
+        if d[2] <= 0.0:
+            raise ValueError("The target must be above initial ball center for arc-ed shot")
+
+        # We want the apex of the ball trajectory to be the point at which the ball
+        # crosses the goal line:
+        # Thus, at apex, vz(tgoal) = 0 --> vz0 = g*tgoal --> d[2] = 0.5*g*tgoal^2 --> TOF and v
+        tgoal = sqrt(2.0 * d[2] / g)
+        vball = np.array([d[0] / tgoal, d[1] / tgoal, g*tgoal])
+        return self.R_w2lf.T @ vball # return w frame velocity converted into lf frame
+
+
 
     # helper function for computing fkin for right foot in left foot frame
     def fkin_lf2rf(self, q):
@@ -435,9 +462,8 @@ class TrajectoryNode(Node):
                 return
             if distance < 1e-12:
                 return
-            n = d / distance # direction from foot center to ball center
-            # we transfer the velocity of the point of the foot that contacts the ball to the center of the ball
-            self.vball = vfoot + np.cross(wfoot, self.rfoot*n)  # this is essentially v_contact = v_foot + w_foot x r where r = vector from foot center to contact point 
+           
+            self.vball = vfoot
             self.collision = True
             dt = 0.0 # start dt
         
