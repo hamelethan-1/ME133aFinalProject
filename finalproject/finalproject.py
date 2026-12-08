@@ -121,7 +121,7 @@ class TrajectoryNode(Node):
         self.landing = False
 
         # goal stuff
-        self.pnet = np.array([3.0, -0.2, 0.0])
+        self.pnet = np.array([2.0, -0.2, 0.0])
         self.wnet = 1.5 # goal width
         self.hnet = 0.75 # goal height
         self.dnet = 0.04 # goal frame thickness
@@ -129,7 +129,7 @@ class TrajectoryNode(Node):
         # Define pball in world frame
         self.rball = 0.11  # radius of size 5 soccer ball
         self.rfoot = sqrt(0.12**2 + 0.03**2 + 0.03**2) + 0.005  # radius of the foot sphere for collision mechanics (distance from exact center of foot joint to toe)
-        self.pball = np.array([0.25, -0.3, self.rball])
+        self.pball = np.array([0.4, -0.3, self.rball])
 
         # starting at rest
         self.v0 = vzero()
@@ -138,8 +138,8 @@ class TrajectoryNode(Node):
 
         #### SPECIFY TARGETS ####
         # Define desired point of ball crossing the goal line
-        self.goal_center_offset = 0.0  # sideways offset from goal centerline
-        self.goal_height = 0.6 # vertical height 
+        self.goal_center_offset = -0.2  # sideways offset from goal centerline
+        self.goal_height = 0.3 # vertical height 
         # Define goal foot velocity
         self.vgoal = self.get_vgoal(self.goal_center_offset, self.goal_height)
         self.goalvect = self.vgoal / np.linalg.norm(self.vgoal)
@@ -150,7 +150,7 @@ class TrajectoryNode(Node):
         self.pgoal = self.R_w2lf.T @ (self.pball - self.p_w2lf) - (self.rball + self.rfoot) * self.goalvect
 
         ### TIME OF KICK, GAIN, GAMMA ###
-        self.T = 3.0 # period of kick
+        self.T = 2.0 # period of kick
         self.lam = 10.0 # gain (100 Hz)
         self.gamma = 0.2 # for damped inverse -- can demo this when it's too small and leg gets all shaky
 
@@ -165,7 +165,7 @@ class TrajectoryNode(Node):
 
 
         #### COM BALANCING SECONDARY TASK
-        self.lams = 20.0     # want to converge quickly to balancing
+        self.lams = 10.0     # want to converge quickly to balancing
         self.p_lf2com_goal = np.array([0.0, 0.0])    # keep COM directly over the left foot (don't care about z)
         self.gammas = 0.1
 
