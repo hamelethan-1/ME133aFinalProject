@@ -121,15 +121,15 @@ class TrajectoryNode(Node):
         self.landing = False
 
         # goal stuff
-        self.pnet = np.array([2.0, -0.2, 0.0])
-        self.wnet = 1.2 # goal width
-        self.hnet = 0.8 # goal height
+        self.pnet = np.array([5.0, -0.2, 0.0])
+        self.wnet = 3.5 # goal width
+        self.hnet = 1.2 # goal height
         self.dnet = 0.04 # goal frame thickness
 
         # Define pball in world frame
         self.rball = 0.11  # radius of size 5 soccer ball
         self.rfoot = sqrt(0.12**2 + 0.03**2 + 0.03**2) + 0.005  # radius of the foot sphere for collision mechanics (distance from exact center of foot joint to toe)
-        self.pball = np.array([0.6, -0.2, self.rball])
+        self.pball = np.array([0.25, -0.2, self.rball])
 
         # starting at rest
         self.v0 = vzero()
@@ -139,7 +139,7 @@ class TrajectoryNode(Node):
         #### SPECIFY TARGETS ####
         # Specify right foot velocity at the time we hit the ball
         self.goalvect = ((self.pnet + [0, 0, self.hnet / 2]) - self.pball) / np.linalg.norm(self.pnet - self.pball)
-        self.shotstrength = 7
+        self.shotstrength = 10
         self.vgoal = self.shotstrength * self.goalvect
         # Specify right foot orientation (relative to left foot) at the time we hit the ball
         self.agoal = pi / 4
@@ -162,14 +162,14 @@ class TrajectoryNode(Node):
 
 
         #### COM BALANCING SECONDARY TASK
-        self.lams = 30.0     # want to converge quickly to balancing
+        self.lams = 20.0     # want to converge quickly to balancing
         self.p_lf2com_goal = np.array([0.0, 0.0])    # keep COM directly over the left foot (don't care about z)
-        # find_com returns the position of the COM in the pelvis frame
-        p_p2com, J_p2com = self.find_com(self.q0)
-        # rotate into left foot frame (same way as before)
-        p_lf2com = R_p2lf.T @ (p_p2com - p_p2lf)
-        # define a separate gamma for the secondary task damped inverse (just in case)
-        self.gammas = 0.2
+        self.gammas = 0.1
+
+        ### Joint mid-range tertiary task
+        self.qmid = (self.ql_limit + self.qu_limit ) / 2
+        self.lamt = 0.0 # leave out for now
+        self.gammat = 0.1
 
 
         ##############################################################
@@ -322,7 +322,11 @@ class TrajectoryNode(Node):
         # Damped inverse
         Jdinv = np.linalg.inv(J.T @ J + self.gamma**2 * np.eye(J.shape[1])) @ J.T
 
-        # secondary balancing task
+        ### TERTIARY TASK (joint mid-range)
+        qdott = self.lamt * (self.qmid - qclast)
+        Jdinvt = np.linalg.inv(J.T @ J + self.gammat**2 * np.eye(J.shape[1])) @ J.T
+
+        # SECONDARY TASK (COM balancing)
         p_p2com, J_p2com = self.find_com(qclast)
         # rotate into left foot frame
         # copy the logic from the fkin_lf2rf helper (just with pcom as our tip)
@@ -339,10 +343,8 @@ class TrajectoryNode(Node):
         # compute damped inverse for com secondary task
         Jdinvs = np.linalg.inv(J_lf2com.T @ J_lf2com + self.gammas**2 * np.eye(J_lf2com.shape[1])) @ J_lf2com.T
 
-        print(p_lf2com)
-
         es = self.p_lf2com_goal - p_lf2com
-        qdots = self.lams * Jdinvs @ es
+        qdots = Jdinvs @ (self.lams * es - J_lf2com @ qdott) + qdott
         # store new secondary error for next iteration
 
         qcdot = Jdinv @ (xdot - J @ qdots) + qdots
