@@ -102,12 +102,7 @@ class TrajectoryNode(Node):
         self.qc = self.q0.copy()
 
         # initial position / orientation
-        (p_p2lf, R_p2lf, Jvbar_p2lf, Jwbar_p2lf) = self.chain_p2lf.fkin(self.qc[self.i_p2lf])
-        (p_p2rf, R_p2rf, Jvbar_p2rf, Jwbar_p2rf) = self.chain_p2rf.fkin(self.qc[self.i_p2rf])
-
-        # Combine the p2lf and p2rf chains into lf2rf
-        self.p0 = R_p2lf.T @ (p_p2rf - p_p2lf)
-        self.R0 = R_p2lf.T @ R_p2rf
+        self.p0, self.R0, _, _ = self.fkin_lf2rf(self.q0)
 
         # Fix the position and orientation of the left foot in the world frame
         self.p_w2lf = pxyz(0.0, 0.0, 0.035)
