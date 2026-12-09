@@ -406,8 +406,7 @@ class TrajectoryNode(Node):
         self.publishscene(pfoot)
         if t > T:
             vfoot = self.R_w2lf @ Jvc_lf2rf @ qcdot
-            wfoot = self.R_w2lf @ Jwc_lf2rf @ qcdot
-            self.updateball(pfoot, vfoot, wfoot)
+            self.updateball(pfoot, vfoot)
 
 
         ##############################################################
@@ -437,7 +436,7 @@ class TrajectoryNode(Node):
             transform=Transform_from_Rp(Rd,pd)))
 
     # ball path/velocity update function which defines collision mechanics and velocity transfer and subsequent ball trajectory
-    def updateball(self, pfoot, vfoot, wfoot):
+    def updateball(self, pfoot, vfoot):
         if self.landing:
             return
         
