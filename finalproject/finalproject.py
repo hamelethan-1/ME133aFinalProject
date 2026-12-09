@@ -317,7 +317,7 @@ class TrajectoryNode(Node):
         dont_use = []
 
         if (t < T):
-            (pd, vd) = spline(t, T, self.p0, self.pgoal, self.v0, 0.0)
+            (pd, vd) = goto(t, T, self.p0, self.pgoal)
             (alpha, alphadot) = goto(t, T, self.a0, self.agoal)
             Rd = self.R0 @ Roty(alpha)
             wd = self.R0 @ ny() * alphadot
