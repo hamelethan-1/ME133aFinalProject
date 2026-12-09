@@ -121,15 +121,15 @@ class TrajectoryNode(Node):
         self.landing = False
 
         # goal stuff
-        self.pnet = np.array([2.0, -0.2, 0.0])
-        self.wnet = 1.5 # goal width
-        self.hnet = 0.75 # goal height
+        self.pnet = np.array([3.0, -0.2, 0.0])
+        self.wnet = 3.0 # goal width
+        self.hnet = 1.5 # goal height
         self.dnet = 0.04 # goal frame thickness
 
         # Define pball in world frame
         self.rball = 0.11  # radius of size 5 soccer ball
         self.rfoot = sqrt(0.12**2 + 0.03**2 + 0.03**2) + 0.005  # radius of the foot sphere for collision mechanics (distance from exact center of foot joint to toe)
-        self.pball = np.array([0.4, -0.3, self.rball])
+        self.pball = np.array([0.3, -0.2, self.rball])
 
         # starting at rest
         self.v0 = vzero()
@@ -138,8 +138,8 @@ class TrajectoryNode(Node):
 
         #### SPECIFY TARGETS ####
         # Define desired point of ball crossing the goal line
-        self.goal_center_offset = -0.2  # sideways offset from goal centerline
-        self.goal_height = 0.3 # vertical height 
+        self.goal_center_offset = -0.4  # sideways offset from goal centerline
+        self.goal_height = 0.5 # vertical height 
         # Define goal foot velocity
         self.vgoal = self.get_vgoal(self.goal_center_offset, self.goal_height)
         self.goalvect = self.vgoal / np.linalg.norm(self.vgoal)
@@ -151,7 +151,7 @@ class TrajectoryNode(Node):
 
         ### TIME OF KICK, GAIN, GAMMA ###
         self.T = 2.0 # period of kick
-        self.lam = 10.0 # gain (100 Hz)
+        self.lam = 10.0 # gain
         self.gamma = 0.2 # for damped inverse -- can demo this when it's too small and leg gets all shaky
 
         self.e = np.zeros(6)
@@ -160,20 +160,14 @@ class TrajectoryNode(Node):
         self.qdottarget = None
 
         pfoot = pxyz(0.0, 0.0, 0.035) + self.p0  # foot position wrt world frame
-        if np.linalg.norm(self.pball - pfoot) <= self.rball + self.rfoot:
-            raise ValueError("Move ball position because foot and ball initialize as overlapping")
+        # if np.linalg.norm(self.pball - pfoot) <= self.rball + self.rfoot:
+        #     raise ValueError("Move ball position because foot and ball initialize as overlapping")
 
 
         #### COM BALANCING SECONDARY TASK
-        self.lams = 10.0     # want to converge quickly to balancing
+        self.lams = 20.0     # want to converge quickly to balancing
         self.p_lf2com_goal = np.array([0.0, 0.0])    # keep COM directly over the left foot (don't care about z)
         self.gammas = 0.1
-
-        ### Joint mid-range tertiary task
-        self.qmid = (self.ql_limit + self.qu_limit ) / 2
-        self.lamt = 0.0 # leave out for now
-        self.gammat = 0.1
-
 
         ##############################################################
         # Setup the logistics of the node:
@@ -316,6 +310,10 @@ class TrajectoryNode(Node):
         # dont_use = [G1NAMES.index('right_hip_pitch_joint'), G1NAMES.index('right_hip_roll_joint'), G1NAMES.index('right_hip_yaw_joint')]
         # # Dont use right knee
         # dont_use = [G1NAMES.index('right_knee_joint')]
+
+        # Dont use left leg or midsection
+        # dont_use = self.i_p2lf + self.i_p2t
+
         dont_use = []
 
         if (t < T):
@@ -349,10 +347,6 @@ class TrajectoryNode(Node):
         # Damped inverse
         Jdinv = np.linalg.inv(J.T @ J + self.gamma**2 * np.eye(J.shape[1])) @ J.T
 
-        ### TERTIARY TASK (joint mid-range)
-        qdott = self.lamt * (self.qmid - qclast)
-        Jdinvt = np.linalg.inv(J.T @ J + self.gammat**2 * np.eye(J.shape[1])) @ J.T
-
         # SECONDARY TASK (COM balancing)
         p_p2com, J_p2com = self.find_com(qclast)
         # rotate into left foot frame
@@ -366,12 +360,13 @@ class TrajectoryNode(Node):
         # Only care about x, y position
         p_lf2com = p_lf2com[:2]
         J_lf2com = J_lf2com[:2]
+        J_lf2com[:, dont_use] = 0.0
 
         # compute damped inverse for com secondary task
         Jdinvs = np.linalg.inv(J_lf2com.T @ J_lf2com + self.gammas**2 * np.eye(J_lf2com.shape[1])) @ J_lf2com.T
 
         es = self.p_lf2com_goal - p_lf2com
-        qdots = Jdinvs @ (self.lams * es - J_lf2com @ qdott) + qdott
+        qdots = self.lams * Jdinvs @ es
         # store new secondary error for next iteration
 
         qcdot = Jdinv @ (xdot - J @ qdots) + qdots
@@ -414,7 +409,7 @@ class TrajectoryNode(Node):
         # computed foot motion in world
         pfoot = self.p_w2lf + self.R_w2lf @ pc_lf2rf
         self.publishscene(pfoot)
-        if t > 2*T:
+        if t > T:
             vfoot = self.R_w2lf @ Jvc_lf2rf @ qcdot
             wfoot = self.R_w2lf @ Jwc_lf2rf @ qcdot
             self.updateball(pfoot, vfoot, wfoot)
@@ -434,17 +429,17 @@ class TrajectoryNode(Node):
             transform=Transform_from_Rp(R_w2p,p_w2p)))
 
         # Publish the other data in left ankle frame
-        # header=Header(stamp=self.now.to_msg(), frame_id='left_ankle_roll_link')
-        # self.pubpose.publish(PoseStamped(
-        #     header=header,
-        #     pose=Pose_from_Rp(Rd,pd)))
-        # self.pubtwist.publish(TwistStamped(
-        #     header=header,
-        #     twist=Twist_from_vw(vd,wd)))
-        # self.tfbroad.sendTransform(TransformStamped(
-        #     header=header,
-        #     child_frame_id='desired',
-        #     transform=Transform_from_Rp(Rd,pd)))
+        header=Header(stamp=self.now.to_msg(), frame_id='left_ankle_roll_link')
+        self.pubpose.publish(PoseStamped(
+            header=header,
+            pose=Pose_from_Rp(Rd,pd)))
+        self.pubtwist.publish(TwistStamped(
+            header=header,
+            twist=Twist_from_vw(vd,wd)))
+        self.tfbroad.sendTransform(TransformStamped(
+            header=header,
+            child_frame_id='desired',
+            transform=Transform_from_Rp(Rd,pd)))
 
     # ball path/velocity update function which defines collision mechanics and velocity transfer and subsequent ball trajectory
     def updateball(self, pfoot, vfoot, wfoot):
