@@ -331,11 +331,12 @@ class TrajectoryNode(Node):
             pd, Rd = self.p0, self.R0
             vd, wd = vzero(), vzero()
             
-
-        _, _, Jv_lf2rf, Jw_lf2rf = self.fkin_lf2rf(qclast)    
             
         # Compute the reference velocity
         xdot = np.concatenate((vd, wd)) + self.lam * elast
+
+        _, _, Jv_lf2rf, Jw_lf2rf = self.fkin_lf2rf(qclast)    
+
         J = np.vstack((Jv_lf2rf, Jw_lf2rf))
         J[:, dont_use] = 0
 
