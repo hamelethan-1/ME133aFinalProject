@@ -134,7 +134,7 @@ class TrajectoryNode(Node):
         #### SPECIFY TARGETS ####
         # Define desired point of ball crossing the goal line
         self.goal_center_offset = 0.0  # sideways offset from goal centerline
-        self.goal_height = 0.5 # vertical height 
+        self.goal_height = 1.0 # vertical height 
         # Define goal foot velocity
         self.vgoal = self.get_vgoal(self.goal_center_offset, self.goal_height)
         self.goalvect = self.vgoal / np.linalg.norm(self.vgoal)
@@ -405,7 +405,7 @@ class TrajectoryNode(Node):
         # computed foot motion in world
         pfoot = self.p_w2lf + self.R_w2lf @ pc_lf2rf
         self.publishscene(pfoot)
-        if t > T:
+        if t > 1.5*T:
             vfoot = self.R_w2lf @ Jvc_lf2rf @ qcdot
             self.updateball(pfoot, vfoot)
 
