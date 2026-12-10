@@ -133,7 +133,7 @@ class TrajectoryNode(Node):
 
         #### SPECIFY TARGETS ####
         # Define desired point of ball crossing the goal line
-        self.goal_center_offset = -0.4  # sideways offset from goal centerline
+        self.goal_center_offset = 0.0  # sideways offset from goal centerline
         self.goal_height = 0.5 # vertical height 
         # Define goal foot velocity
         self.vgoal = self.get_vgoal(self.goal_center_offset, self.goal_height)
@@ -145,7 +145,7 @@ class TrajectoryNode(Node):
         self.pgoal = self.R_w2lf.T @ (self.pball - self.p_w2lf) - (self.rball + self.rfoot) * self.goalvect
 
         ### TIME OF KICK, GAIN, GAMMA ###
-        self.T = 2.0 # period of kick
+        self.T = 1.75 # period of kick
         self.lam = 10.0 # gain
         self.gamma = 0.2 # for damped inverse -- can demo this when it's too small and leg gets all shaky
 
