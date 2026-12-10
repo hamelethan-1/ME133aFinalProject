@@ -133,8 +133,24 @@ class TrajectoryNode(Node):
 
         #### SPECIFY TARGETS ####
         # Define desired point of ball crossing the goal line
-        self.goal_center_offset = 0.0  # sideways offset from goal centerline
-        self.goal_height = 1.0 # vertical height 
+        self.goal_center_offset = 0.5 # sideways offset from goal centerline
+        self.goal_height = 0.5 # vertical height 
+
+
+        ### INJURIES
+        self.injuries = []
+        # SPECIFY "INJURIES" (i.e. joints to not use)
+        # # Dont use left hip
+        # self.injuries = [G1NAMES.index('left_hip_pitch_joint'), G1NAMES.index('left_hip_roll_joint'), G1NAMES.index('left_hip_yaw_joint')]
+        # # Dont use right hip or right knee
+        # self.injuries = [G1NAMES.index('right_hip_pitch_joint'), G1NAMES.index('right_hip_roll_joint'), G1NAMES.index('right_hip_yaw_joint'), G1NAMES.index('right_knee_joint')]
+        # # Dont use right knee
+        # self.injuries = [G1NAMES.index('right_knee_joint')]
+
+        # Dont use left leg or midsection
+        # self.injuries = self.i_p2lf + self.i_p2t
+
+
         # Define goal foot velocity
         self.vgoal = self.get_vgoal(self.goal_center_offset, self.goal_height)
         self.goalvect = self.vgoal / np.linalg.norm(self.vgoal)
@@ -145,7 +161,7 @@ class TrajectoryNode(Node):
         self.pgoal = self.R_w2lf.T @ (self.pball - self.p_w2lf) - (self.rball + self.rfoot) * self.goalvect
 
         ### TIME OF KICK, GAIN, GAMMA ###
-        self.T = 1.75 # period of kick
+        self.T = 2.0 # period of kick
         self.lam = 10.0 # gain
         self.gamma = 0.2 # for damped inverse -- can demo this when it's too small and leg gets all shaky
 
@@ -298,18 +314,7 @@ class TrajectoryNode(Node):
         T = self.T / 3
         t = min (self.t, self.T)
 
-        # SPECIFY "INJURIES" (i.e. joints to not use)
-        # # Dont use left hip
-        # dont_use = [G1NAMES.index('left_hip_pitch_joint'), G1NAMES.index('left_hip_roll_joint'), G1NAMES.index('left_hip_yaw_joint')]
-        # # Dont use right hip (probs isnt gonna work)
-        # dont_use = [G1NAMES.index('right_hip_pitch_joint'), G1NAMES.index('right_hip_roll_joint'), G1NAMES.index('right_hip_yaw_joint')]
-        # # Dont use right knee
-        # dont_use = [G1NAMES.index('right_knee_joint')]
-
-        # Dont use left leg or midsection
-        # dont_use = self.i_p2lf + self.i_p2t
-
-        dont_use = []
+        dont_use = self.injuries
 
         if (t < T):
             (pd, vd) = goto(t, T, self.p0, self.pgoal)
